@@ -42,14 +42,14 @@ async def receive(request: Request, bg: BackgroundTasks):
         bg.add_task(send_message, sender, "Please text message bhejiye.")
         return {"ok": True}
 
-    bg.add_task(handle, sender, msg["text"]["body"])
+    bg.add_task(handle, sender, msg["text"]["body"], msg["id"])
     return {"ok": True}
 
 
-async def handle(sender, text):
+async def handle(sender, text, msg_id):
     history.add(sender, "user", text)
     try:
-        reply = await ask_mira(history.get(sender))
+        reply = await ask_mira(history.get(sender), {"phone": sender, "turn": msg_id})
     except Exception as e:
         print("AI ERROR:", e)
         await send_message(sender, "Please thodi der baad try karein.")
