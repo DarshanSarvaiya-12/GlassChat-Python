@@ -14,7 +14,13 @@ async def ask_mira(messages):
         model=MODEL,
         messages=[{"role": "system", "content": SYSTEM_PROMPT}] + messages,
         temperature=0.6,
-        max_tokens=300,
+        max_tokens=600,
         timeout=60,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )
-    return r.choices[0].message.content.strip()
+    choice = r.choices[0]
+    print("FINISH:", choice.finish_reason, "TOKENS:", r.usage.completion_tokens)
+    text = (choice.message.content or "").strip()
+    if not text:
+        raise ValueError("Empty reply from model")
+    return text
