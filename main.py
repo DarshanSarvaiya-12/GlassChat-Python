@@ -1,12 +1,12 @@
 import os
-import httpx
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request, Response, BackgroundTasks
+import history
+from ai import ask_mira
+from whatsapp import send_message
 
 app = FastAPI()
-
-TOKEN = os.getenv("WHATSAPP_TOKEN")
-PHONE_ID = os.getenv("PHONE_NUMBER_ID")
 VERIFY = os.getenv("VERIFY_TOKEN")
+seen_ids = set()
 
 
 @app.get("/")
@@ -14,7 +14,6 @@ def home():
     return {"status": "GlassChat running"}
 
 
-# Meta calls this once to check your server
 @app.get("/webhook")
 def verify(request: Request):
     p = request.query_params
@@ -23,31 +22,37 @@ def verify(request: Request):
     return Response(status_code=403)
 
 
-# Meta sends every customer message here
 @app.post("/webhook")
-async def receive(request: Request):
+async def receive(request: Request, bg: BackgroundTasks):
     data = await request.json()
-    print("GOT:", data)
     try:
         msg = data["entry"][0]["changes"][0]["value"]["messages"][0]
-        sender = msg["from"]
-        text = msg["text"]["body"]
-        await send_message(sender, "You said: " + text)
     except (KeyError, IndexError):
-        pass  # not a text message, ignore
+        return {"ok": True}  # status updates etc.
+
+    # ignore duplicates (Meta retries)
+    if msg["id"] in seen_ids:
+        return {"ok": True}
+    seen_ids.add(msg["id"])
+    if len(seen_ids) > 1000:
+        seen_ids.clear()
+
+    sender = msg["from"]
+    if msg.get("type") != "text":
+        bg.add_task(send_message, sender, "Please text message bhejiye.")
+        return {"ok": True}
+
+    bg.add_task(handle, sender, msg["text"]["body"])
     return {"ok": True}
 
 
-# Sends a reply through WhatsApp
-async def send_message(to, text):
-    url = f"https://graph.facebook.com/v21.0/{PHONE_ID}/messages"
-    headers = {"Authorization": f"Bearer {TOKEN}"}
-    body = {
-        "messaging_product": "whatsapp",
-        "to": to,
-        "type": "text",
-        "text": {"body": text},
-    }
-    async with httpx.AsyncClient() as client:
-        r = await client.post(url, headers=headers, json=body)
-        print("SEND:", r.status_code, r.text)
+async def handle(sender, text):
+    history.add(sender, "user", text)
+    try:
+        reply = await ask_mira(history.get(sender))
+    except Exception as e:
+        print("AI ERROR:", e)
+        await send_message(sender, "Please thodi der baad try karein.")
+        return
+    history.add(sender, "assistant", reply)
+    await send_message(sender, reply)
