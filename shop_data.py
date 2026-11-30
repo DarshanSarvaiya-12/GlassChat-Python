@@ -53,6 +53,6 @@ def find_products(colour=None, size=None):
 
 
 def delivery_charge(subtotal):
-    if subtotal >= SHOP["free_delivery_above"]:
+    if subtotal > SHOP["free_delivery_over"]:
         return 0
     return SHOP["delivery_charge"]
