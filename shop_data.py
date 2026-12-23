@@ -2,7 +2,7 @@ SHOP = {
     "name": "Ashirwad Apparels",
     "delivery_days": "5-7 days",
     "payments": ["COD", "UPI"],
-    "free_delivery_above": 1000,
+    "free_delivery_over": 1000,
     "delivery_charge": 60,
     "return_policy": (
         "Return is possible, but you must record a video while "
@@ -39,17 +39,6 @@ def get_product(code):
         if p["code"] == code:
             return p
     return None
-
-
-def find_products(colour=None, size=None):
-    result = []
-    for p in PRODUCTS:
-        if colour and p["colour"] != colour.lower().strip():
-            continue
-        if size and p["stock"].get(size.upper().strip(), 0) <= 0:
-            continue
-        result.append(p)
-    return result
 
 
 def delivery_charge(subtotal):
