@@ -28,7 +28,7 @@ async def ask_mira(messages, ctx):
         )
         choice = r.choices[0]
         msg = choice.message
-        print("FINISH:", choice.finish_reason, "TOKENS:", r.usage.completion_tokens)
+        print("FINISH:", choice.finish_reason, "IN:", r.usage.prompt_tokens, "OUT:", r.usage.completion_tokens)
 
         if not msg.tool_calls:
             text = (msg.content or "").strip()
