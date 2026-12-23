@@ -1,4 +1,4 @@
-MAX = 10
+MAX = 6
 chats = {}
 
 
