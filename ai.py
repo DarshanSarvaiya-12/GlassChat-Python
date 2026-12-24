@@ -13,8 +13,9 @@ MODEL = os.getenv("JLAB_AI_MODEL")
 
 
 async def ask_mira(messages, ctx):
-        order = await get_order(ctx["phone"])
+    order = await get_order(ctx["phone"])
     system = SYSTEM_PROMPT + "\n\n" + summary(order)
+    convo = [{"role": "system", "content": system}] + messages
 
     for _ in range(5):  # max 5 tool rounds
         r = await client.chat.completions.create(
