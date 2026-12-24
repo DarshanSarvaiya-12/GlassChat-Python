@@ -1,5 +1,7 @@
-from shop_data import PRODUCTS, SIZES, SHOP, get_product
-from orders import get_order, summary, missing
+import re
+from shop_data import SIZES, SHOP
+from db import products
+from orders import get_order, save_order, summary, missing, now
 from bill import build_bill
 from whatsapp import send_message
 
@@ -43,37 +45,45 @@ def _num(x):
         return None
 
 
-def find_products(colour=None, size=None, min_price=None, max_price=None, style=None):
-    lo, hi = _num(min_price), _num(max_price)
-    out = []
-    for p in PRODUCTS:
-        if colour and p["colour"] != colour.lower().strip():
-            continue
-        if size and p["stock"].get(size.upper().strip(), 0) <= 0:
-            continue
-        if lo and p["price"] < lo:
-            continue
-        if hi and p["price"] > hi:
-            continue
-        if style and style.lower().strip() not in p["name"].lower():
-            continue
-        out.append({
-            "code": p["code"], "name": p["name"], "colour": p["colour"],
-            "price": p["price"],
-            "sizes_in_stock": [s for s, n in p["stock"].items() if n > 0],
-        })
-    return {"count": len(out), "products": out[:5]}
+async def get_product(code):
+    return await products.find_one({"code": str(code).upper().strip()}, {"_id": 0})
 
 
-def add_item(ctx, code, size, qty=1):
-    p = get_product(code)
+async def find_products(colour=None, size=None, min_price=None, max_price=None, style=None):
+    q = {}
+    if colour:
+        q["colour"] = colour.lower().strip()
+    if size:
+        q[f"stock.{size.upper().strip()}"] = {"$gt": 0}
+    price = {}
+    if _num(min_price):
+        price["$gte"] = _num(min_price)
+    if _num(max_price):
+        price["$lte"] = _num(max_price)
+    if price:
+        q["price"] = price
+    if style:
+        q["name"] = {"$regex": re.escape(style.strip()), "$options": "i"}
+
+    count = await products.count_documents(q)
+    docs = await products.find(q, {"_id": 0}).sort("code", 1).limit(5).to_list()
+    out = [{
+        "code": p["code"], "name": p["name"], "colour": p["colour"],
+        "price": p["price"],
+        "sizes_in_stock": [s for s, n in p["stock"].items() if n > 0],
+    } for p in docs]
+    return {"count": count, "products": out}
+
+
+async def add_item(ctx, code, size, qty=1):
+    p = await get_product(code)
     if not p:
         return {"error": "Unknown product code"}
     size = size.upper().strip()
     qty = _num(qty) or 0
     if size not in SIZES or qty < 1:
         return {"error": "Invalid size or quantity"}
-    o = get_order(ctx["phone"])
+    o = await get_order(ctx["phone"])
     in_cart = sum(i["qty"] for i in o["items"]
                   if i["code"] == p["code"] and i["size"] == size)
     if in_cart + qty > p["stock"][size]:
@@ -86,22 +96,24 @@ def add_item(ctx, code, size, qty=1):
         o["items"].append({"code": p["code"], "size": size,
                            "price": p["price"], "qty": qty})
     o["status"] = "draft"
-    return {"ok": True, "order": summary(ctx["phone"])}
+    await save_order(o)
+    return {"ok": True, "order": summary(o)}
 
 
-def remove_item(ctx, code, size):
-    o = get_order(ctx["phone"])
+async def remove_item(ctx, code, size):
+    o = await get_order(ctx["phone"])
     before = len(o["items"])
     o["items"] = [i for i in o["items"]
                   if not (i["code"] == code.upper().strip() and i["size"] == size.upper().strip())]
-    o["status"] = "draft"
     if len(o["items"]) == before:
         return {"error": "That item is not in the order"}
-    return {"ok": True, "order": summary(ctx["phone"])}
+    o["status"] = "draft"
+    await save_order(o)
+    return {"ok": True, "order": summary(o)}
 
 
-def set_details(ctx, name=None, address=None, payment=None):
-    o = get_order(ctx["phone"])
+async def set_details(ctx, name=None, address=None, payment=None):
+    o = await get_order(ctx["phone"])
     if payment:
         payment = payment.upper().strip()
         if payment not in SHOP["payments"]:
@@ -112,29 +124,45 @@ def set_details(ctx, name=None, address=None, payment=None):
     if address:
         o["address"] = address.strip()
     o["status"] = "draft"
-    return {"ok": True, "order": summary(ctx["phone"])}
+    await save_order(o)
+    return {"ok": True, "order": summary(o)}
 
 
 async def send_bill(ctx):
-    o = get_order(ctx["phone"])
+    o = await get_order(ctx["phone"])
     miss = missing(o)
     if miss:
         return {"error": "Cannot send bill yet. Missing: " + ", ".join(miss)}
     await send_message(ctx["phone"], build_bill(o))
     o["status"] = "billed"
     o["bill_turn"] = ctx["turn"]
+    await save_order(o)
     return {"ok": True, "note": "Bill already sent to the customer. Do NOT repeat it. Ask the customer to reply YES to confirm."}
 
 
-def confirm_order(ctx):
-    o = get_order(ctx["phone"])
+async def confirm_order(ctx):
+    o = await get_order(ctx["phone"])
     if o["status"] != "billed":
         return {"error": "Send the bill first"}
     if o["bill_turn"] == ctx["turn"]:
         return {"error": "Wait for the customer to reply YES in a new message"}
+    done = []
     for i in o["items"]:
-        get_product(i["code"])["stock"][i["size"]] -= i["qty"]
+        r = await products.update_one(
+            {"code": i["code"], f"stock.{i['size']}": {"$gte": i["qty"]}},
+            {"$inc": {f"stock.{i['size']}": -i["qty"]}},
+        )
+        if r.modified_count != 1:
+            for d in done:  # give back stock already taken
+                await products.update_one(
+                    {"code": d["code"]}, {"$inc": {f"stock.{d['size']}": d["qty"]}})
+            o["status"] = "draft"
+            await save_order(o)
+            return {"error": f"{i['code']} {i['size']} just went out of stock. Tell the customer and ask what to change."}
+        done.append(i)
     o["status"] = "confirmed"
+    o["confirmed_at"] = now()
+    await save_order(o)
     return {"ok": True, "note": "Order confirmed. Thank the customer."}
 
 
@@ -142,17 +170,17 @@ async def run_tool(name, args, ctx):
     print("TOOL:", name, args)
     try:
         if name == "find_products":
-            return find_products(**args)
+            return await find_products(**args)
         if name == "add_item":
-            return add_item(ctx, **args)
+            return await add_item(ctx, **args)
         if name == "remove_item":
-            return remove_item(ctx, **args)
+            return await remove_item(ctx, **args)
         if name == "set_details":
-            return set_details(ctx, **args)
+            return await set_details(ctx, **args)
         if name == "send_bill":
             return await send_bill(ctx)
         if name == "confirm_order":
-            return confirm_order(ctx)
+            return await confirm_order(ctx)
     except Exception as e:
         print("TOOL ERROR:", e)
         return {"error": "Tool failed: " + str(e)}
