@@ -1,14 +1,22 @@
-MAX = 6
-chats = {}
+from datetime import datetime, timezone
+from db import chats
+
+MAX = 10
 
 
-def add(phone, role, content):
-    msgs = chats.setdefault(phone, [])
+async def get(phone):
+    doc = await chats.find_one({"_id": phone})
+    return doc["messages"] if doc else []
+
+
+async def add(phone, role, content):
+    msgs = await get(phone)
     msgs.append({"role": role, "content": content})
-    del msgs[:-MAX]
+    msgs = msgs[-MAX:]
     while msgs and msgs[0]["role"] != "user":
         msgs.pop(0)
-
-
-def get(phone):
-    return chats.get(phone, [])
+    await chats.update_one(
+        {"_id": phone},
+        {"$set": {"messages": msgs, "updated_at": datetime.now(timezone.utc)}},
+        upsert=True,
+    )
