@@ -1,12 +1,23 @@
 import os
+from datetime import datetime, timezone
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, BackgroundTasks
+from pymongo.errors import DuplicateKeyError
 import history
 from ai import ask_mira
+from db import init_db, seen
 from whatsapp import send_message
 
-app = FastAPI()
 VERIFY = os.getenv("VERIFY_TOKEN")
-seen_ids = set()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    await init_db()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 @app.get("/")
@@ -30,12 +41,11 @@ async def receive(request: Request, bg: BackgroundTasks):
     except (KeyError, IndexError):
         return {"ok": True}  # status updates etc.
 
-    # ignore duplicates (Meta retries)
-    if msg["id"] in seen_ids:
+    # ignore duplicates (Meta retries), saved in MongoDB
+    try:
+        await seen.insert_one({"_id": msg["id"], "created_at": datetime.now(timezone.utc)})
+    except DuplicateKeyError:
         return {"ok": True}
-    seen_ids.add(msg["id"])
-    if len(seen_ids) > 1000:
-        seen_ids.clear()
 
     sender = msg["from"]
     if msg.get("type") != "text":
@@ -47,12 +57,12 @@ async def receive(request: Request, bg: BackgroundTasks):
 
 
 async def handle(sender, text, msg_id):
-    history.add(sender, "user", text)
+    await history.add(sender, "user", text)
     try:
-        reply = await ask_mira(history.get(sender), {"phone": sender, "turn": msg_id})
+        reply = await ask_mira(await history.get(sender), {"phone": sender, "turn": msg_id})
     except Exception as e:
         print("AI ERROR:", e)
         await send_message(sender, "Please thodi der baad try karein.")
         return
-    history.add(sender, "assistant", reply)
+    await history.add(sender, "assistant", reply)
     await send_message(sender, reply)
