@@ -2,3 +2,4 @@ fastapi
 uvicorn
 httpx
 openai
+pymongo>=4.13
