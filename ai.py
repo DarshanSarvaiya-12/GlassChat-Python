@@ -2,7 +2,7 @@ import os
 import json
 from openai import AsyncOpenAI
 from prompts import SYSTEM_PROMPT
-from orders import summary
+from orders import get_order, summary
 from tools import TOOLS, run_tool
 
 client = AsyncOpenAI(
