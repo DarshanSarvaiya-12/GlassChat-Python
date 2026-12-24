@@ -1,13 +1,23 @@
-orders = {}
+from datetime import datetime, timezone
+from db import orders
 
 
-def get_order(phone):
-    o = orders.get(phone)
-    if not o or o["status"] == "confirmed":
+def now():
+    return datetime.now(timezone.utc)
+
+
+async def get_order(phone):
+    o = await orders.find_one({"phone": phone, "status": {"$in": ["draft", "billed"]}})
+    if not o:
         o = {"phone": phone, "name": None, "address": None, "payment": None,
-             "items": [], "status": "draft", "bill_turn": None}
-        orders[phone] = o
+             "items": [], "status": "draft", "bill_turn": None, "created_at": now()}
+        await orders.insert_one(o)  # adds _id to o
     return o
+
+
+async def save_order(o):
+    o["updated_at"] = now()
+    await orders.replace_one({"_id": o["_id"]}, o)
 
 
 def missing(o):
@@ -20,8 +30,7 @@ def missing(o):
     return m
 
 
-def summary(phone):
-    o = get_order(phone)
+def summary(o):
     items = ", ".join(
         f"{i['code']} {i['size']} x{i['qty']} @ {i['price']}" for i in o["items"]
     ) or "none"
