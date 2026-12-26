@@ -1,23 +1,38 @@
 import os
+import json
+import hmac
+import hashlib
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, BackgroundTasks
 from pymongo.errors import DuplicateKeyError
 import history
+from admin import is_command, run_command
 from ai import ask_mira
 from db import init_db, seen
+from orders import backfill_orders
 from whatsapp import send_message
 
 VERIFY = os.getenv("VERIFY_TOKEN")
+APP_SECRET = os.getenv("META_APP_SECRET")  # Meta App Secret, proves a request is really from Meta
+OWNER = "".join(ch for ch in (os.getenv("OWNER_PHONE") or "") if ch.isdigit())  # e.g. 919876543210
 
 
 @asynccontextmanager
 async def lifespan(app):
     await init_db()
+    await backfill_orders()
     yield
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+def signature_ok(raw, header):
+    if not APP_SECRET:
+        return False
+    expected = "sha256=" + hmac.new(APP_SECRET.encode(), raw, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header or "")
 
 
 @app.get("/")
@@ -35,10 +50,16 @@ def verify(request: Request):
 
 @app.post("/webhook")
 async def receive(request: Request, bg: BackgroundTasks):
-    data = await request.json()
+    raw = await request.body()
+    signed = signature_ok(raw, request.headers.get("X-Hub-Signature-256"))
+    if APP_SECRET and not signed:
+        print("BAD SIGNATURE: request ignored")
+        return Response(status_code=403)
+
     try:
+        data = json.loads(raw)
         msg = data["entry"][0]["changes"][0]["value"]["messages"][0]
-    except (KeyError, IndexError):
+    except (ValueError, KeyError, IndexError):
         return {"ok": True}  # status updates etc.
 
     # ignore duplicates (Meta retries), saved in MongoDB
@@ -52,8 +73,24 @@ async def receive(request: Request, bg: BackgroundTasks):
         bg.add_task(send_message, sender, "Please text message bhejiye.")
         return {"ok": True}
 
-    bg.add_task(handle, sender, msg["text"]["body"], msg["id"])
+    text = msg["text"]["body"]
+
+    # owner commands (PACK, SHIP, DELIVERED...) work only for a signed request from OWNER_PHONE
+    if signed and OWNER and sender == OWNER and is_command(text):
+        bg.add_task(handle_owner, sender, text)
+        return {"ok": True}
+
+    bg.add_task(handle, sender, text, msg["id"])
     return {"ok": True}
+
+
+async def handle_owner(sender, text):
+    try:
+        reply = await run_command(text)
+    except Exception as e:
+        print("ADMIN ERROR:", e)
+        reply = "Command failed. Please check Render logs."
+    await send_message(sender, reply)
 
 
 async def handle(sender, text, msg_id):
