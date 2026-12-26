@@ -17,3 +17,4 @@ async def send_message(to, text):
     async with httpx.AsyncClient() as client:
         r = await client.post(url, headers=headers, json=body)
         print("SEND:", r.status_code, r.text)
+        return r.status_code == 200
