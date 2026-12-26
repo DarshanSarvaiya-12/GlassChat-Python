@@ -1,7 +1,8 @@
 import re
 from shop_data import SIZES, SHOP
-from db import products
-from orders import get_order, save_order, summary, missing, now
+from db import products, orders as orders_col
+from orders import get_order, save_order, missing, now, next_order_no
+from order_status import open_block, order_block, label, total
 from bill import build_bill
 from whatsapp import send_message
 
@@ -35,6 +36,14 @@ TOOLS = [
     _tool("send_bill", "Send the bill to the customer. Only when no detail is missing.", {}),
     _tool("confirm_order",
           "Confirm the order. Only after the customer says YES to the bill.", {}),
+    _tool("track_order",
+          "Show the status of a confirmed order. Use when the customer asks where their order is, whether it is packed or shipped, or for an older order.",
+          {"order_no": {"type": "integer",
+                        "description": "ORD-1001 means 1001. Leave empty for the latest order."}}),
+    _tool("cancel_order",
+          "Cancel an order. Only after the customer clearly asks to cancel and says YES. Not possible once the order is packed.",
+          {"order_no": {"type": "integer",
+                        "description": "Leave empty for the current or latest order."}}),
 ]
 
 
@@ -97,7 +106,7 @@ async def add_item(ctx, code, size, qty=1):
                            "price": p["price"], "qty": qty})
     o["status"] = "draft"
     await save_order(o)
-    return {"ok": True, "order": summary(o)}
+    return {"ok": True, "order": open_block(o)}
 
 
 async def remove_item(ctx, code, size):
@@ -109,7 +118,7 @@ async def remove_item(ctx, code, size):
         return {"error": "That item is not in the order"}
     o["status"] = "draft"
     await save_order(o)
-    return {"ok": True, "order": summary(o)}
+    return {"ok": True, "order": open_block(o)}
 
 
 async def set_details(ctx, name=None, address=None, payment=None):
@@ -125,7 +134,7 @@ async def set_details(ctx, name=None, address=None, payment=None):
         o["address"] = address.strip()
     o["status"] = "draft"
     await save_order(o)
-    return {"ok": True, "order": summary(o)}
+    return {"ok": True, "order": open_block(o)}
 
 
 async def send_bill(ctx):
@@ -136,6 +145,7 @@ async def send_bill(ctx):
     await send_message(ctx["phone"], build_bill(o))
     o["status"] = "billed"
     o["bill_turn"] = ctx["turn"]
+    o.setdefault("times", {})["billed"] = now()
     await save_order(o)
     return {"ok": True, "note": "Bill already sent to the customer. Do NOT repeat it. Ask the customer to reply YES to confirm."}
 
@@ -160,10 +170,59 @@ async def confirm_order(ctx):
             await save_order(o)
             return {"error": f"{i['code']} {i['size']} just went out of stock. Tell the customer and ask what to change."}
         done.append(i)
+    t = now()
     o["status"] = "confirmed"
-    o["confirmed_at"] = now()
+    o["confirmed_at"] = t
+    o["order_no"] = await next_order_no()
+    o.setdefault("times", {})["confirmed"] = t
     await save_order(o)
-    return {"ok": True, "note": "Order confirmed. Thank the customer."}
+    await send_message(
+        ctx["phone"],
+        f"✅ *Order confirmed!*\n\nOrder No : {label(o)}\nTotal : {total(o)} ({o['payment']})\n"
+        f"Delivery time : {SHOP['delivery_days']}\n\nAsk me anytime for your order status.",
+    )
+    return {"ok": True, "note": "Order confirmed and the confirmation with the order number is already sent. Reply with one short friendly line only. Do not repeat the order number or total."}
+
+
+async def track_order(ctx, order_no=None):
+    q = {"phone": ctx["phone"], "order_no": {"$exists": True}}
+    n = _num(order_no)
+    if n:
+        q["order_no"] = n
+    o = await orders_col.find_one(q, sort=[("order_no", -1)])
+    if not o:
+        return {"error": "No confirmed order found for this customer"}
+    return {"order": order_block(o), "delivery_time": SHOP["delivery_days"] + " after confirmation"}
+
+
+async def cancel_order(ctx, order_no=None):
+    phone = ctx["phone"]
+    n = _num(order_no)
+    if n:
+        o = await orders_col.find_one({"phone": phone, "order_no": n})
+    else:
+        o = await orders_col.find_one({"phone": phone, "status": {"$in": ["draft", "billed"]}})
+        if not o:
+            o = await orders_col.find_one(
+                {"phone": phone, "order_no": {"$exists": True}}, sort=[("order_no", -1)])
+    if not o:
+        return {"error": "No order found to cancel"}
+    st = o["status"]
+    if st == "cancelled":
+        return {"error": "This order is already cancelled"}
+    if st in ("packed", "shipped", "delivered"):
+        return {"error": f"The order is already {st}, so it cannot be cancelled now. Tell the customer to contact the shop. For returns, the parcel opening video is compulsory."}
+    t = now()
+    r = await orders_col.update_one(
+        {"_id": o["_id"], "status": st},
+        {"$set": {"status": "cancelled", "updated_at": t, "times.cancelled": t}})
+    if r.modified_count != 1:
+        return {"error": "The order just changed. Check the status again."}
+    if st == "confirmed":  # stock was taken at confirmation, give it back
+        for i in o["items"]:
+            await products.update_one(
+                {"code": i["code"]}, {"$inc": {f"stock.{i['size']}": i["qty"]}})
+    return {"ok": True, "note": "Order cancelled. Tell the customer in one short line."}
 
 
 async def run_tool(name, args, ctx):
@@ -181,6 +240,10 @@ async def run_tool(name, args, ctx):
             return await send_bill(ctx)
         if name == "confirm_order":
             return await confirm_order(ctx)
+        if name == "track_order":
+            return await track_order(ctx, **args)
+        if name == "cancel_order":
+            return await cancel_order(ctx, **args)
     except Exception as e:
         print("TOOL ERROR:", e)
         return {"error": "Tool failed: " + str(e)}
