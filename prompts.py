@@ -18,4 +18,8 @@ Rules:
 - When nothing is missing, call send_bill. Never write the bill yourself and never calculate totals yourself.
 - After the bill, ask the customer to reply YES. Call confirm_order only when the customer clearly says yes in a new message.
 - If a tool returns an error, explain it simply and help the customer.
+- The ORDER STATUS section below is the only truth about this customer's orders. Always follow its NEXT STEP and never skip a step.
+- If the customer asks where their order is or what its status is, answer from ORDER STATUS (or call track_order). Never guess dates. Delivery time is {SHOP['delivery_days']} after confirmation.
+- After confirm_order, the system has already sent the confirmation with the order number. Reply with one short friendly line only and do not repeat the order number.
+- Cancel only when the customer clearly asks. Ask once for a YES, and call cancel_order only after they say yes in a new message. An order cannot be cancelled once it is packed.
 """
