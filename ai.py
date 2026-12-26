@@ -2,7 +2,8 @@ import os
 import json
 from openai import AsyncOpenAI
 from prompts import SYSTEM_PROMPT
-from orders import get_order, summary
+from orders import get_order
+from order_status import build_status
 from tools import TOOLS, run_tool
 
 client = AsyncOpenAI(
@@ -14,7 +15,7 @@ MODEL = os.getenv("JLAB_AI_MODEL")
 
 async def ask_mira(messages, ctx):
     order = await get_order(ctx["phone"])
-    system = SYSTEM_PROMPT + "\n\n" + summary(order)
+    system = SYSTEM_PROMPT + "\n\n" + await build_status(order, ctx["phone"])
     convo = [{"role": "system", "content": system}] + messages
 
     for _ in range(5):  # max 5 tool rounds
