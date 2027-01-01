@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, Response, BackgroundTasks
 from pymongo.errors import DuplicateKeyError
 import history
 from admin import is_command, run_command
-from ai import ask_mira, summarize
+from ai import ask_mira, summarize, full_summary
 from db import init_db, seen
 from orders import backfill_orders
 from whatsapp import send_message
@@ -95,7 +95,7 @@ async def handle_owner(sender, text):
 
 async def handle(sender, text, msg_id):
     if text.strip().lower() == "chat-summary":  # temporary test command, remove before launch
-        await send_message(sender, await history.show_summary(sender))
+        await send_message(sender, await full_summary(sender))
         return
     await history.add(sender, "user", text)
     try:

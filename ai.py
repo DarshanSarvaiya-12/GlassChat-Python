@@ -3,6 +3,8 @@ import json
 from openai import AsyncOpenAI
 from prompts import SYSTEM_PROMPT
 from orders import get_order
+from db import orders as orders_col
+import history
 from order_status import build_status
 from tools import TOOLS, run_tool
 
@@ -13,15 +15,41 @@ client = AsyncOpenAI(
 MODEL = os.getenv("JLAB_AI_MODEL")
 
 
-SUMMARY_PROMPT = """Summarize this WhatsApp chat between a T-shirt shop assistant (Mira) and a customer.
-Write plain English as short bullet points, at most about 400 words.
-Keep: customer name, address, product codes, sizes, quantities, prices, payment choice, order numbers, complaints, questions still open, and the customer's language preference.
-Only write facts that were actually said in the chat. Do not guess. Skip greetings and small talk."""
+SUMMARY_PROMPT = """You write a short summary of a WhatsApp chat between Mira (a T-shirt shop sales assistant) and a customer.
+
+Rules:
+- Plain text only. No asterisks, no markdown, no bullet symbols, no headings.
+- Write a short story in order: who the customer is, what they asked for first, what they changed, what they ordered, and what is still open.
+- Take name, address, items, payment and order number from the ORDER FACTS block. It comes from the database and is always correct.
+- Leave out anything that was not said and is not in ORDER FACTS. Never write "not mentioned" or "unknown".
+- Do not guess. Skip greetings and small talk.
+- Keep it under about 400 words."""
 
 
-async def summarize(old_summary, dropped):
-    text = "\n".join(f"{m['role']}: {m['content']}" for m in dropped)
-    prompt = f"Earlier summary:\n{old_summary or 'none'}\n\nNew messages to add:\n{text}"
+def _facts_text(o):
+    if not o:
+        return "ORDER FACTS: no order yet."
+    items = ", ".join(f"{i['code']} {i['size']} x{i['qty']}" for i in o.get("items", [])) or "none"
+    lines = [
+        f"Name: {o.get('name') or 'not given'}",
+        f"Address: {o.get('address') or 'not given'}",
+        f"Items: {items}",
+        f"Payment: {o.get('payment') or 'not given'}",
+        f"Order number: {o.get('order_no') or 'none yet'}",
+        f"Order status: {o.get('status')}",
+    ]
+    return "ORDER FACTS (from the database):\n" + "\n".join(lines)
+
+
+async def _latest_order(phone):
+    return await orders_col.find_one({"phone": phone}, sort=[("created_at", -1)])
+
+
+async def _write_summary(phone, old_summary, messages):
+    text = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
+    prompt = (f"{_facts_text(await _latest_order(phone))}\n\n"
+              f"Earlier summary:\n{old_summary or 'none'}\n\n"
+              f"Chat messages:\n{text}")
     r = await client.chat.completions.create(
         model=MODEL,
         messages=[{"role": "system", "content": SUMMARY_PROMPT},
@@ -35,6 +63,19 @@ async def summarize(old_summary, dropped):
     if not out:
         raise ValueError("Empty summary from model")
     return out
+
+
+async def summarize(phone, old_summary, dropped):
+    """Rolling summary: fold messages that left the 5-exchange window into the summary."""
+    return await _write_summary(phone, old_summary, dropped)
+
+
+async def full_summary(phone):
+    """Test command: a summary of the whole chat right now (not saved)."""
+    summary, msgs = await history.get(phone)
+    if not summary and not msgs:
+        return "No chat yet."
+    return await _write_summary(phone, summary, msgs)
 
 
 async def ask_mira(messages, ctx):
