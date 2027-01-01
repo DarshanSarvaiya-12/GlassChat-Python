@@ -94,6 +94,9 @@ async def handle_owner(sender, text):
 
 
 async def handle(sender, text, msg_id):
+    if text.strip().lower() == "chat-summary":  # temporary test command, remove before launch
+        await send_message(sender, await history.show_summary(sender))
+        return
     await history.add(sender, "user", text)
     try:
         summary, messages = await history.get(sender)

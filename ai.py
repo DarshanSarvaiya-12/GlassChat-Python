@@ -14,7 +14,7 @@ MODEL = os.getenv("JLAB_AI_MODEL")
 
 
 SUMMARY_PROMPT = """Summarize this WhatsApp chat between a T-shirt shop assistant (Mira) and a customer.
-Write plain English, at most 150 words, as short bullet points.
+Write plain English as short bullet points, at most about 400 words.
 Keep: customer name, address, product codes, sizes, quantities, prices, payment choice, order numbers, complaints, questions still open, and the customer's language preference.
 Only write facts that were actually said in the chat. Do not guess. Skip greetings and small talk."""
 
@@ -27,7 +27,7 @@ async def summarize(old_summary, dropped):
         messages=[{"role": "system", "content": SUMMARY_PROMPT},
                   {"role": "user", "content": prompt}],
         temperature=0.2,
-        max_tokens=300,
+        max_tokens=600,
         timeout=60,
         extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )

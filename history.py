@@ -51,3 +51,12 @@ async def compact(phone, summarize):
         {"$set": {"summary": new_summary, "messages": keep,
                   "updated_at": datetime.now(timezone.utc)}},
     )
+
+
+async def show_summary(phone):
+    """Text sent back for the Chat-Summary command."""
+    summary, msgs = await get(phone)
+    if not summary:
+        return (f"No summary yet. Mira makes the summary after 5 exchanges. "
+                f"Messages kept now: {len(msgs)}.")
+    return f"{summary}\n\n(Recent messages kept word for word: {len(msgs)})"
