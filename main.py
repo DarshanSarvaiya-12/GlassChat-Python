@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, Response, BackgroundTasks
 from pymongo.errors import DuplicateKeyError
 import history
 from admin import is_command, run_command
-from ai import ask_mira
+from ai import ask_mira, summarize
 from db import init_db, seen
 from orders import backfill_orders
 from whatsapp import send_message
@@ -94,12 +94,17 @@ async def handle_owner(sender, text):
 
 
 async def handle(sender, text, msg_id):
+    if text.strip().lower() == "chat-summary":  # temporary test command, remove before launch
+        await send_message(sender, await history.show_summary(sender))
+        return
     await history.add(sender, "user", text)
     try:
-        reply = await ask_mira(await history.get(sender), {"phone": sender, "turn": msg_id})
+        summary, messages = await history.get(sender)
+        reply = await ask_mira(messages, {"phone": sender, "turn": msg_id, "summary": summary})
     except Exception as e:
         print("AI ERROR:", e)
         await send_message(sender, "Please thodi der baad try karein.")
         return
     await history.add(sender, "assistant", reply)
     await send_message(sender, reply)
+    await history.compact(sender, summarize)  # after the reply is sent, so the customer does not wait

@@ -13,9 +13,36 @@ client = AsyncOpenAI(
 MODEL = os.getenv("JLAB_AI_MODEL")
 
 
+SUMMARY_PROMPT = """Summarize this WhatsApp chat between a T-shirt shop assistant (Mira) and a customer.
+Write plain English as short bullet points, at most about 400 words.
+Keep: customer name, address, product codes, sizes, quantities, prices, payment choice, order numbers, complaints, questions still open, and the customer's language preference.
+Only write facts that were actually said in the chat. Do not guess. Skip greetings and small talk."""
+
+
+async def summarize(old_summary, dropped):
+    text = "\n".join(f"{m['role']}: {m['content']}" for m in dropped)
+    prompt = f"Earlier summary:\n{old_summary or 'none'}\n\nNew messages to add:\n{text}"
+    r = await client.chat.completions.create(
+        model=MODEL,
+        messages=[{"role": "system", "content": SUMMARY_PROMPT},
+                  {"role": "user", "content": prompt}],
+        temperature=0.2,
+        max_tokens=600,
+        timeout=60,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+    out = (r.choices[0].message.content or "").strip()
+    if not out:
+        raise ValueError("Empty summary from model")
+    return out
+
+
 async def ask_mira(messages, ctx):
     order = await get_order(ctx["phone"])
+    # Fixed prompt first, then customer-specific parts (keeps the start cacheable)
     system = SYSTEM_PROMPT + "\n\n" + await build_status(order, ctx["phone"])
+    if ctx.get("summary"):
+        system += "\n\nEARLIER CHAT SUMMARY (older messages with this customer):\n" + ctx["summary"]
     convo = [{"role": "system", "content": system}] + messages
 
     for _ in range(5):  # max 5 tool rounds
